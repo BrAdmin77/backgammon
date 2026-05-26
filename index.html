@@ -1,0 +1,730 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"/>
+<title>Backgammon</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+body{background:#1a1a2e;color:#eee;font-family:'Segoe UI',system-ui,sans-serif;
+     display:flex;flex-direction:column;align-items:center;min-height:100vh;overflow-x:hidden;padding-bottom:20px}
+h1{font-size:1.4rem;margin:12px 0 4px;letter-spacing:3px;color:#e2b84c;text-shadow:0 0 20px #e2b84c44}
+#status{font-size:.85rem;margin-bottom:4px;min-height:1.4em;text-align:center;color:#adf;padding:0 10px}
+#canvas-wrap{position:relative;touch-action:none;cursor:pointer}
+canvas{display:block;border-radius:10px;box-shadow:0 6px 32px #0009}
+#controls{display:flex;gap:10px;margin:10px 0 4px;flex-wrap:wrap;justify-content:center}
+button{padding:11px 24px;border:none;border-radius:9px;font-size:.95rem;
+       font-weight:700;cursor:pointer;transition:transform .1s,box-shadow .1s;letter-spacing:.5px}
+button:active{transform:scale(.94)}
+#btn-new{background:linear-gradient(135deg,#e2b84c,#c9952a);color:#1a1a2e;box-shadow:0 2px 12px #e2b84c44}
+#btn-roll{background:linear-gradient(135deg,#4caf50,#388e3c);color:#fff;box-shadow:0 2px 12px #4caf5044}
+#btn-stats{background:linear-gradient(135deg,#5c6bc0,#3949ab);color:#fff}
+button:disabled{opacity:.35;cursor:not-allowed;box-shadow:none}
+#msg-bar{font-size:.8rem;color:#f9a;min-height:1.2em;text-align:center;margin:2px 8px}
+#stats-panel{display:none;background:#12122a;border:1px solid #334;border-radius:12px;
+             padding:16px 22px;margin:8px;width:min(340px,92vw);font-size:.88rem;line-height:2.1}
+#stats-panel h3{color:#e2b84c;margin-bottom:8px;font-size:1rem;letter-spacing:1px}
+.stat-row{display:flex;justify-content:space-between;border-bottom:1px solid #223;padding:2px 0}
+.stat-val{color:#7cf;font-weight:700}
+#diff-label{margin-top:8px;font-size:.8rem;color:#aaa}
+#difficulty-bar{width:100%;height:10px;background:#222;border-radius:5px;overflow:hidden;margin:4px 0 0}
+#difficulty-fill{height:100%;background:linear-gradient(90deg,#4caf50,#e2b84c,#e74c3c);
+                 border-radius:5px;transition:width .6s ease}
+#toast{position:fixed;top:24px;left:50%;transform:translateX(-50%);
+       background:#1a1a2e;border:2px solid #e2b84c;color:#e2b84c;
+       padding:12px 28px;border-radius:10px;font-size:1.05rem;font-weight:700;
+       display:none;z-index:999;box-shadow:0 4px 20px #0009;text-align:center;
+       letter-spacing:.5px;pointer-events:none}
+</style>
+</head>
+<body>
+<h1>🎲 BACKGAMMON</h1>
+<div id="status">Press New Game to start</div>
+<div id="canvas-wrap"><canvas id="c"></canvas></div>
+<div id="msg-bar"></div>
+<div id="controls">
+  <button id="btn-new"  onclick="newGame()">New Game</button>
+  <button id="btn-roll" onclick="rollDice()" disabled>Roll Dice</button>
+  <button id="btn-stats" onclick="toggleStats()">📊 Stats</button>
+</div>
+<div id="stats-panel">
+  <h3>Your Stats</h3>
+  <div class="stat-row"><span>Games Played</span><span class="stat-val" id="s-played">—</span></div>
+  <div class="stat-row"><span>Win Rate</span><span class="stat-val" id="s-winrate">—</span></div>
+  <div class="stat-row"><span>Recent (last 10)</span><span class="stat-val" id="s-recent">—</span></div>
+  <div class="stat-row"><span>Elo Rating</span><span class="stat-val" id="s-elo">—</span></div>
+  <div class="stat-row"><span>Bot Difficulty</span><span class="stat-val" id="s-diff">—</span></div>
+  <div id="diff-label">Difficulty Level</div>
+  <div id="difficulty-bar"><div id="difficulty-fill" style="width:30%"></div></div>
+</div>
+<div id="toast"></div>
+
+<script>
+// ═══════════════════════════════════════════════════════
+//  CONSTANTS
+// ═══════════════════════════════════════════════════════
+const WHITE = 1, BLACK = -1;
+const WINDOW_SIZE = 10, ADJUST_EVERY = 3, K = 32;
+
+// ═══════════════════════════════════════════════════════
+//  PLAYER STATS  (localStorage)
+// ═══════════════════════════════════════════════════════
+function loadStats() {
+  try {
+    const s = localStorage.getItem('bg_stats');
+    if (s) return JSON.parse(s);
+  } catch(e){}
+  return {gamesPlayed:0, gamesWon:0, elo:1200, difficulty:3, recent:[]};
+}
+function saveStats(s) {
+  localStorage.setItem('bg_stats', JSON.stringify(s));
+}
+function recordGame(won) {
+  const s = loadStats();
+  s.gamesPlayed++;
+  if (won) s.gamesWon++;
+  s.recent.push(won?1:0);
+  if (s.recent.length > WINDOW_SIZE) s.recent = s.recent.slice(-WINDOW_SIZE);
+
+  // Elo
+  const botElo = 900 + s.difficulty * 70;
+  const exp = 1 / (1 + Math.pow(10, (botElo - s.elo) / 400));
+  s.elo = Math.round((s.elo + K * ((won?1:0) - exp)) * 10) / 10;
+
+  // Difficulty
+  if (s.gamesPlayed % ADJUST_EVERY === 0 && s.recent.length >= 3) {
+    const slice = s.recent.slice(-ADJUST_EVERY);
+    const wr = slice.reduce((a,b)=>a+b,0) / slice.length;
+    if (wr > 0.70 && s.difficulty < 10) s.difficulty++;
+    else if (wr < 0.35 && s.difficulty > 1) s.difficulty--;
+  }
+  saveStats(s);
+  return s;
+}
+
+// ═══════════════════════════════════════════════════════
+//  GAME ENGINE
+// ═══════════════════════════════════════════════════════
+class Game {
+  constructor() {
+    this.board = new Array(26).fill(0);
+    this.bar   = {[WHITE]:0, [BLACK]:0};
+    this.off   = {[WHITE]:0, [BLACK]:0};
+    this.cur   = WHITE;
+    this.dice  = [];
+    this.left  = [];
+    this.phase = 'roll'; // roll | move | gameover
+    this.winner= null;
+    this.gval  = 1;
+    this._setup();
+  }
+
+  _setup() {
+    const b = this.board;
+    b.fill(0);
+    b[24]=2; b[13]=5; b[8]=3; b[6]=5;
+    b[1]=-2; b[12]=-5; b[17]=-3; b[19]=-5;
+  }
+
+  _dir(p){ return p===WHITE ? -1 : 1; }
+
+  _allInHome(p, board, bar) {
+    if (bar[p] > 0) return false;
+    if (p===WHITE) { for(let i=7;i<=24;i++) if(board[i]>0) return false; }
+    else           { for(let i=1;i<=18;i++) if(board[i]<0) return false; }
+    return true;
+  }
+
+  _legalForDie(die, p, board, bar) {
+    const moves = [], dir = this._dir(p);
+    if (bar[p] > 0) {
+      const to = p===WHITE ? 25-die : die;
+      if (to>=1 && to<=24) {
+        const v = board[to];
+        if (p===WHITE && v>=-1) moves.push([-1, to]);
+        if (p===BLACK && v<=1)  moves.push([-2, to]);
+      }
+      return moves;
+    }
+    const aih = this._allInHome(p, board, bar);
+    for (let i=1; i<=24; i++) {
+      const cell = board[i];
+      if (p===WHITE && cell>0) {
+        const to = i + dir*die;
+        if (to < 1) {
+          if (aih) {
+            const exact = (i === die);
+            const highest = this._highestChecker(board, WHITE);
+            if (exact || (to<1 && i===highest)) moves.push([i, 0]);
+          }
+        } else if (to>=1 && to<=24 && board[to]>=-1) {
+          moves.push([i, to]);
+        }
+      } else if (p===BLACK && cell<0) {
+        const to = i + dir*die;
+        if (to > 24) {
+          if (aih) {
+            const exact = (i === 25-die);
+            const highest = this._highestCheckerB(board);
+            if (exact || (to>24 && i===highest)) moves.push([i, 25]);
+          }
+        } else if (to>=1 && to<=24 && board[to]<=1) {
+          moves.push([i, to]);
+        }
+      }
+    }
+    return moves;
+  }
+
+  _highestChecker(board, p) {
+    if (p===WHITE) { for(let i=6;i>=1;i--) if(board[i]>0) return i; }
+    return 0;
+  }
+  _highestCheckerB(board) {
+    for(let i=19;i<=24;i++) if(board[i]<0) return i;
+    return 25;
+  }
+
+  allLegal() {
+    const seen=new Set(), res=[];
+    for (let idx=0; idx<this.left.length; idx++) {
+      const die = this.left[idx];
+      if (this.left.indexOf(die) < idx) continue; // dedupe
+      const ms = this._legalForDie(die, this.cur, this.board, this.bar);
+      for (const [f,t] of ms) {
+        const k=`${f},${t},${die}`;
+        if (!seen.has(k)) { seen.add(k); res.push([f,t,die]); }
+      }
+    }
+    return res;
+  }
+
+  rollDice() {
+    const d1=rnd6(), d2=rnd6();
+    this.dice=[d1,d2];
+    this.left = d1===d2 ? [d1,d1,d1,d1] : [d1,d2];
+    this.phase='move';
+    if (!this.allLegal().length) {
+      this.phase='roll';
+      this.cur=-this.cur;
+      this.left=[];
+    }
+    return [d1,d2];
+  }
+
+  applyMove(frm, to, die) {
+    const p=this.cur, b=this.board, bar=this.bar;
+    if (!this.left.includes(die)) return false;
+
+    if (frm===-1) { // white from bar
+      if (bar[WHITE]===0||b[to]<-1) return false;
+      bar[WHITE]--;
+      if (b[to]===-1) { b[to]=1; bar[BLACK]++; } else b[to]++;
+    } else if (frm===-2) { // black from bar
+      if (bar[BLACK]===0||b[to]>1) return false;
+      bar[BLACK]--;
+      if (b[to]===1) { b[to]=-1; bar[WHITE]++; } else b[to]--;
+    } else if (to===0) { // white bearoff
+      if (b[frm]<=0) return false;
+      b[frm]--; this.off[WHITE]++;
+    } else if (to===25) { // black bearoff
+      if (b[frm]>=0) return false;
+      b[frm]++; this.off[BLACK]++;
+    } else {
+      if (p===WHITE) {
+        if (b[frm]<=0||b[to]<-1) return false;
+        b[frm]--;
+        if (b[to]===-1) { b[to]=1; bar[BLACK]++; } else b[to]++;
+      } else {
+        if (b[frm]>=0||b[to]>1) return false;
+        b[frm]++;
+        if (b[to]===1) { b[to]=-1; bar[WHITE]++; } else b[to]--;
+      }
+    }
+
+    this.left.splice(this.left.indexOf(die),1);
+
+    if (this.off[p]===15) {
+      this.phase='gameover'; this.winner=p;
+      const opp=-p;
+      if (this.off[opp]===0) {
+        let back = bar[opp]>0;
+        if (!back) {
+          const range = p===WHITE ? [19,24] : [1,6];
+          for (let i=range[0];i<=range[1];i++) if (b[i]*opp>0) { back=true; break; }
+        }
+        this.gval = back ? 3 : 2;
+      }
+      return true;
+    }
+
+    if (!this.left.length || !this.allLegal().length) {
+      this.phase='roll';
+      this.cur=-this.cur;
+      this.left=[];
+    }
+    return true;
+  }
+
+  clone() {
+    const g=new Game();
+    g.board=[...this.board];
+    g.bar={[WHITE]:this.bar[WHITE],[BLACK]:this.bar[BLACK]};
+    g.off={[WHITE]:this.off[WHITE],[BLACK]:this.off[BLACK]};
+    g.cur=this.cur; g.dice=[...this.dice]; g.left=[...this.left];
+    g.phase=this.phase; g.winner=this.winner; g.gval=this.gval;
+    return g;
+  }
+}
+
+function rnd6(){ return Math.floor(Math.random()*6)+1; }
+
+// ═══════════════════════════════════════════════════════
+//  AI
+// ═══════════════════════════════════════════════════════
+function pipCount(g, p) {
+  let t=0;
+  if (p===WHITE) {
+    for(let i=1;i<=24;i++) if(g.board[i]>0) t+=g.board[i]*i;
+    t+=g.bar[WHITE]*25;
+  } else {
+    for(let i=1;i<=24;i++) if(g.board[i]<0) t+=Math.abs(g.board[i])*(25-i);
+    t+=g.bar[BLACK]*25;
+  }
+  return t;
+}
+function blots(g,p){let c=0;for(let i=1;i<=24;i++){const v=g.board[i];if(p===WHITE&&v===1)c++;else if(p===BLACK&&v===-1)c++;}return c;}
+function primes(g,p){const r=p===WHITE?[1,6]:[19,24];let c=0;for(let i=r[0];i<=r[1];i++){const v=g.board[i];if(p===WHITE&&v>=2)c++;else if(p===BLACK&&v<=-2)c++;}return c;}
+function anchors(g,p){const r=p===WHITE?[19,24]:[1,6];let c=0;for(let i=r[0];i<=r[1];i++){const v=g.board[i];if(p===WHITE&&v>=2)c++;else if(p===BLACK&&v<=-2)c++;}return c;}
+
+function evaluate(g, p) {
+  if (g.winner===p)  return 1000*g.gval;
+  if (g.winner===-p) return -1000*g.gval;
+  const o=-p;
+  const pip=(pipCount(g,o)-pipCount(g,p))*0.1;
+  const bl =-blots(g,p)*0.5+blots(g,o)*0.3;
+  const pr = primes(g,p)*0.4-primes(g,o)*0.3;
+  const an = anchors(g,p)*0.3;
+  const bbar=-g.bar[p]*2+g.bar[o]*1.5;
+  const bo =(g.off[p]-g.off[o])*1.0;
+  return pip+bl+pr+an+bbar+bo;
+}
+
+function enumSeqs(g, max=120) {
+  const results=new Set();
+  function go(g2, path) {
+    const legal=g2.allLegal();
+    if (!legal.length || path.length>=4) {
+      results.add(JSON.stringify(path));
+      return;
+    }
+    const sample = legal.length>15 ? shuffle(legal).slice(0,15) : legal;
+    for (const [f,t,d] of sample) {
+      const g3=g2.clone();
+      if (g3.applyMove(f,t,d)) go(g3, [...path,[f,t,d]]);
+      else results.add(JSON.stringify(path));
+    }
+  }
+  go(g,[]);
+  return [...results].map(s=>JSON.parse(s)).slice(0,max);
+}
+
+function shuffle(arr){ const a=[...arr]; for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]];}return a;}
+
+function aiChoose(g, difficulty) {
+  if (g.phase!=='move') return [];
+  const seqs=enumSeqs(g);
+  if (!seqs.length) return [];
+  if (difficulty<=1) return seqs[Math.floor(Math.random()*seqs.length)];
+
+  const p=g.cur;
+  const scored=seqs.map(seq=>{
+    const g2=g.clone();
+    for(const [f,t,d] of seq) g2.applyMove(f,t,d);
+    return {seq, score:evaluate(g2,p)};
+  });
+  scored.sort((a,b)=>b.score-a.score);
+
+  const noise=(10-difficulty)*0.8;
+  if (!noise) return scored[0].seq;
+  const noisy=scored.map(({seq,score})=>({seq, ns:score+gauss()*noise}));
+  noisy.sort((a,b)=>b.ns-a.ns);
+  return noisy[0].seq;
+}
+
+function gauss(){let u=0,v=0;while(!u)u=Math.random();while(!v)v=Math.random();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v);}
+
+// ═══════════════════════════════════════════════════════
+//  CANVAS RENDERER
+// ═══════════════════════════════════════════════════════
+const cv=document.getElementById('c'), ctx=cv.getContext('2d');
+let BW,BH,PT_W,PT_H,CHK_R,BAR_W;
+let game=null, selected=null, legalDest=[];
+
+const C={
+  board:'#2d5a2d', felt:'#1b4a1b', ptLight:'#c8b080', ptDark:'#7a3a20',
+  bar:'#8B6914', sel:'rgba(255,220,50,.55)', leg:'rgba(80,210,255,.35)',
+  diceBg:'#fffde7', text:'#eee', border:'#6b4c11',
+  wChk0:'#fffde0', wChk1:'#aaa', bChk0:'#555', bChk1:'#111'
+};
+
+function resize(){
+  const maxW=Math.min(window.innerWidth-8,520);
+  BW=maxW; BH=Math.round(BW/1.56);
+  cv.width=BW; cv.height=BH;
+  BAR_W=Math.round(BW*.072);
+  PT_W=Math.round((BW-BAR_W)/12);
+  PT_H=Math.round(BH*.43);
+  CHK_R=Math.round(PT_W*.43);
+  draw();
+}
+window.addEventListener('resize',resize);
+resize();
+
+function ptCenter(pt){
+  let col,top;
+  if(pt>=13){col=pt-13;top=true;}else{col=12-pt;top=false;}
+  let x;
+  if(col<6) x=col*PT_W+PT_W/2;
+  else       x=col*PT_W+BAR_W+PT_W/2;
+  return {x,top};
+}
+
+function rr(x,y,w,h,r){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);ctx.lineTo(x+w-r,y);ctx.quadraticCurveTo(x+w,y,x+w,y+r);
+  ctx.lineTo(x+w,y+h-r);ctx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  ctx.lineTo(x+r,y+h);ctx.quadraticCurveTo(x,y+h,x,y+h-r);
+  ctx.lineTo(x,y+r);ctx.quadraticCurveTo(x,y,x+r,y);
+  ctx.closePath();
+}
+
+function drawPt(pt){
+  const {x,top}=ptCenter(pt);
+  ctx.fillStyle=pt%2===0?C.ptDark:C.ptLight;
+  ctx.beginPath();
+  if(top){ctx.moveTo(x-PT_W/2+2,0);ctx.lineTo(x+PT_W/2-2,0);ctx.lineTo(x,PT_H);}
+  else   {ctx.moveTo(x-PT_W/2+2,BH);ctx.lineTo(x+PT_W/2-2,BH);ctx.lineTo(x,BH-PT_H);}
+  ctx.closePath();ctx.fill();
+}
+
+function hlPt(pt,col){
+  if(pt<1||pt>24)return;
+  const {x,top}=ptCenter(pt);
+  ctx.fillStyle=col;
+  ctx.beginPath();
+  if(top){ctx.moveTo(x-PT_W/2+2,0);ctx.lineTo(x+PT_W/2-2,0);ctx.lineTo(x,PT_H);}
+  else   {ctx.moveTo(x-PT_W/2+2,BH);ctx.lineTo(x+PT_W/2-2,BH);ctx.lineTo(x,BH-PT_H);}
+  ctx.closePath();ctx.fill();
+}
+
+function drawChk(cx,cy,color,label){
+  const g=ctx.createRadialGradient(cx-CHK_R*.3,cy-CHK_R*.3,CHK_R*.05,cx,cy,CHK_R);
+  if(color===WHITE){g.addColorStop(0,C.wChk0);g.addColorStop(1,C.wChk1);}
+  else             {g.addColorStop(0,C.bChk0);g.addColorStop(1,C.bChk1);}
+  ctx.beginPath();ctx.arc(cx,cy,CHK_R,0,Math.PI*2);
+  ctx.fillStyle=g;ctx.fill();
+  ctx.strokeStyle=color===WHITE?'#99999966':'#44444466';ctx.lineWidth=1.5;ctx.stroke();
+  if(label){
+    ctx.fillStyle=color===WHITE?'#333':'#ddd';
+    ctx.font=`bold ${Math.round(CHK_R*.85)}px 'Segoe UI'`;
+    ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillText(label,cx,cy);
+  }
+}
+
+function drawDiceDots(x,y,sz,val,color){
+  const r=Math.round(sz*.1), off=sz*.28, cx=x+sz/2, cy=y+sz/2;
+  const pos={1:[[0,0]],2:[[-1,-1],[1,1]],3:[[-1,-1],[0,0],[1,1]],
+              4:[[-1,-1],[1,-1],[-1,1],[1,1]],5:[[-1,-1],[1,-1],[0,0],[-1,1],[1,1]],
+              6:[[-1,-1],[1,-1],[-1,0],[1,0],[-1,1],[1,1]]};
+  ctx.fillStyle=color;
+  for(const [dx,dy] of (pos[val]||[])){
+    ctx.beginPath();ctx.arc(cx+dx*off,cy+dy*off,r,0,Math.PI*2);ctx.fill();
+  }
+}
+
+function drawDice(){
+  if(!game||!game.dice.length)return;
+  const dice=game.dice, left=[...game.left];
+  const isHuman=game.cur===WHITE, phase=game.phase;
+  const dSz=Math.round(BW*.088), gap=Math.round(dSz*.3);
+  const totalW=dice.length*dSz+(dice.length-1)*gap;
+  const startX=BW/2-totalW/2, centerY=BH/2;
+
+  const leftCnts={};
+  for(const v of left) leftCnts[v]=(leftCnts[v]||0)+1;
+  const usedCnts={};
+
+  for(let i=0;i<dice.length;i++){
+    const v=dice[i];
+    usedCnts[v]=(usedCnts[v]||0)+1;
+    const used=(usedCnts[v]>(leftCnts[v]||0));
+    const x=startX+i*(dSz+gap), y=centerY-dSz/2;
+    ctx.fillStyle=used?'#3a3a3a':(isHuman?C.diceBg:'#9a9a9a');
+    ctx.strokeStyle=used?'#555':'#8B6914'; ctx.lineWidth=2;
+    rr(x,y,dSz,dSz,Math.round(dSz*.15));ctx.fill();ctx.stroke();
+    drawDiceDots(x,y,dSz,v,used?'#555':(isHuman?'#222':'#444'));
+  }
+}
+
+function drawBorneOff(count,color,isTop){
+  if(!count)return;
+  const x=color===WHITE?BW-10:10;
+  const ph=Math.min(10,(BH-20)/15);
+  for(let i=0;i<count;i++){
+    const y=isTop?10+i*(ph+1):BH-10-i*(ph+1);
+    ctx.fillStyle=color===WHITE?'#ddd':'#333';
+    ctx.strokeStyle='#666';ctx.lineWidth=.5;
+    rr(x-6,y-ph/2,12,ph,2);ctx.fill();ctx.stroke();
+  }
+  if(count>0){
+    ctx.fillStyle=color===WHITE?'#ddd':'#999';
+    ctx.font=`bold ${Math.round(BW*.025)}px 'Segoe UI'`;
+    ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillText(count,x,isTop?10+count*(ph+1)+8:BH-10-count*(ph+1)-8);
+  }
+}
+
+function draw(){
+  if(!game){
+    ctx.fillStyle=C.board;rr(0,0,BW,BH,8);ctx.fill();
+    ctx.fillStyle='#4a4a6a';ctx.font=`${Math.round(BH*.07)}px 'Segoe UI'`;
+    ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillText('Press New Game',BW/2,BH/2);
+    return;
+  }
+
+  // Board
+  ctx.fillStyle=C.board;rr(0,0,BW,BH,8);ctx.fill();
+  ctx.fillStyle=C.felt;ctx.fillRect(2,2,BW-4,BH-4);
+
+  // Points
+  for(let i=1;i<=24;i++) drawPt(i);
+
+  // Bar
+  ctx.fillStyle=C.bar;ctx.fillRect((BW-BAR_W)/2,0,BAR_W,BH);
+
+  // Highlights
+  if(selected!==null) hlPt(selected,C.sel);
+  for(const [,to] of legalDest){
+    if(to===0||to===25){
+      const bx=to===0?BW-20:4;
+      ctx.fillStyle='rgba(80,210,255,.35)';
+      ctx.fillRect(bx-14,4,28,BH-8);
+    } else { hlPt(to,C.leg); }
+  }
+
+  // Checkers on board
+  for(let i=1;i<=24;i++){
+    const v=game.board[i];if(!v)continue;
+    const count=Math.abs(v), color=v>0?WHITE:BLACK;
+    const {x,top}=ptCenter(i);
+    const maxS=Math.floor(PT_H/(CHK_R*2+2));
+    for(let k=0;k<Math.min(count,maxS);k++){
+      const cy=top?CHK_R+k*(CHK_R*2+1):BH-CHK_R-k*(CHK_R*2+1);
+      const lbl=(k===maxS-1&&count>maxS)?String(count):null;
+      drawChk(x,cy,color,lbl);
+    }
+  }
+
+  // Bar checkers
+  const bCx=BW/2;
+  const wBar=game.bar[WHITE]||0, bBar=game.bar[BLACK]||0;
+  for(let k=0;k<wBar;k++){
+    const cy=Math.min(BH/2+CHK_R+k*(CHK_R*2+2),BH-CHK_R-2);
+    drawChk(bCx,cy,WHITE,k===4&&wBar>5?String(wBar):null);
+  }
+  for(let k=0;k<bBar;k++){
+    const cy=Math.max(BH/2-CHK_R-k*(CHK_R*2+2),CHK_R+2);
+    drawChk(bCx,cy,BLACK,k===4&&bBar>5?String(bBar):null);
+  }
+
+  drawBorneOff(game.off[WHITE],WHITE,false);
+  drawBorneOff(game.off[BLACK],BLACK,true);
+  drawDice();
+
+  // Point numbers
+  ctx.fillStyle='#ffffff99';
+  ctx.font=`${Math.round(BW*.022)}px 'Segoe UI'`;
+  ctx.textAlign='center';
+  for(let i=13;i<=24;i++){const {x}=ptCenter(i);ctx.textBaseline='bottom';ctx.fillText(i,x,BH-2);}
+  for(let i=1;i<=12;i++) {const {x}=ptCenter(i);ctx.textBaseline='top';ctx.fillText(i,x,3);}
+
+  // Border
+  ctx.strokeStyle=C.border;ctx.lineWidth=3;
+  rr(1,1,BW-2,BH-2,8);ctx.stroke();
+}
+
+// ═══════════════════════════════════════════════════════
+//  GAME CONTROL
+// ═══════════════════════════════════════════════════════
+function setStatus(t){document.getElementById('status').textContent=t;}
+function setMsg(t){document.getElementById('msg-bar').textContent=t;}
+
+function newGame(){
+  const s=loadStats();
+  game=new Game();
+  selected=null; legalDest=[];
+  setMsg('');
+  updateUI();
+  draw();
+  // First roll — human always goes first
+}
+
+function rollDice(){
+  if(!game||game.phase!=='roll'||game.cur!==WHITE)return;
+  game.rollDice();
+  draw(); updateUI();
+}
+
+function updateUI(){
+  if(!game){
+    setStatus('Press New Game to start');
+    document.getElementById('btn-roll').disabled=true;
+    return;
+  }
+  const rb=document.getElementById('btn-roll');
+  if(game.phase==='gameover'){
+    const won=game.winner===WHITE;
+    setStatus(won?'🏆 You WIN!':'🤖 Bot wins. Try again!');
+    rb.disabled=true;
+    showToast(won?'🏆 You Win!':'😔 Bot Wins',won?'#4caf50':'#e74c3c');
+    const stats=recordGame(won);
+    refreshStats(stats);
+  } else if(game.phase==='roll'&&game.cur===WHITE){
+    setStatus('🎲 Your turn — Roll the dice!');
+    rb.disabled=false;
+  } else if(game.phase==='move'&&game.cur===WHITE){
+    const ml=game.left;
+    setStatus(`🎲 Rolled ${game.dice.join(' & ')} — Dice left: ${ml.join(', ')}`);
+    rb.disabled=true;
+  } else {
+    setStatus('🤖 Bot is thinking…');
+    rb.disabled=true;
+  }
+}
+
+// ═══════════════════════════════════════════════════════
+//  AI TURN LOOP
+// ═══════════════════════════════════════════════════════
+async function runAI(){
+  if(!game)return;
+  const s=loadStats();
+  while(game.phase!=='gameover'&&game.cur===BLACK){
+    if(game.phase==='roll'){
+      game.rollDice();
+      draw(); updateUI();
+      await delay(400);
+    }
+    if(game.phase==='move'&&game.cur===BLACK){
+      const seq=aiChoose(game,s.difficulty);
+      for(const [f,t,d] of seq){
+        game.applyMove(f,t,d);
+        draw();
+        await delay(280);
+      }
+      // If phase didn't advance (no moves consumed), break
+      if(game.phase==='move'&&game.cur===BLACK){
+        game.phase='roll';game.cur=WHITE;game.left=[];
+      }
+      draw(); updateUI();
+    }
+  }
+  if(game.phase==='gameover') updateUI();
+  else updateUI();
+}
+
+function delay(ms){return new Promise(r=>setTimeout(r,ms));}
+
+// ═══════════════════════════════════════════════════════
+//  INPUT HANDLING
+// ═══════════════════════════════════════════════════════
+function ptFromXY(px,py){
+  const barL=(BW-BAR_W)/2, barR=barL+BAR_W;
+  if(px>=barL&&px<=barR) return py<BH/2?-2:-1;
+  if(px>BW-22) return 0;
+  if(px<22) return 25;
+  let col;
+  if(px<barL) col=Math.floor(px/PT_W);
+  else col=Math.floor((px-BAR_W)/PT_W);
+  col=Math.max(0,Math.min(11,col));
+  return py<BH/2 ? col+13 : 12-col;
+}
+
+function handleClick(px,py){
+  if(!game||game.phase!=='move'||game.cur!==WHITE)return;
+  const pt=ptFromXY(px,py);
+  const legal=game.allLegal();
+
+  if(selected!==null){
+    const match=legalDest.find(([,to])=>to===pt);
+    if(match){
+      const [f,t,d]=match;
+      game.applyMove(f,t,d);
+      selected=null; legalDest=[];
+      draw(); updateUI();
+      if(game.phase==='gameover') return;
+      if(game.cur===BLACK) runAI();
+      return;
+    }
+    if(pt===selected){selected=null;legalDest=[];draw();return;}
+  }
+
+  const fromMoves=legal.filter(([frm])=>frm===pt);
+  if(fromMoves.length){
+    selected=pt;
+    legalDest=fromMoves.map(([f,t,d])=>[f,t,d]);
+    setMsg(`Point ${pt} selected — tap a highlighted spot`);
+    draw();
+  } else {
+    selected=null;legalDest=[];setMsg('');draw();
+  }
+}
+
+cv.addEventListener('click',e=>{
+  const r=cv.getBoundingClientRect();
+  const sx=BW/r.width, sy=BH/r.height;
+  handleClick((e.clientX-r.left)*sx,(e.clientY-r.top)*sy);
+});
+cv.addEventListener('touchend',e=>{
+  e.preventDefault();
+  const t=e.changedTouches[0], r=cv.getBoundingClientRect();
+  const sx=BW/r.width, sy=BH/r.height;
+  handleClick((t.clientX-r.left)*sx,(t.clientY-r.top)*sy);
+},{passive:false});
+
+// ═══════════════════════════════════════════════════════
+//  STATS UI
+// ═══════════════════════════════════════════════════════
+function refreshStats(s){
+  if(!s)s=loadStats();
+  const played=s.gamesPlayed, won=s.gamesWon;
+  const wr=played?Math.round(won/played*1000)/10:0;
+  const rec=s.recent.length?Math.round(s.recent.reduce((a,b)=>a+b,0)/s.recent.length*1000)/10:0;
+  document.getElementById('s-played').textContent=played;
+  document.getElementById('s-winrate').textContent=wr+'%';
+  document.getElementById('s-recent').textContent=rec+'%';
+  document.getElementById('s-elo').textContent=s.elo;
+  document.getElementById('s-diff').textContent=s.difficulty+' / 10';
+  document.getElementById('difficulty-fill').style.width=(s.difficulty*10)+'%';
+}
+
+function toggleStats(){
+  const p=document.getElementById('stats-panel');
+  if(p.style.display==='block'){p.style.display='none';return;}
+  refreshStats(); p.style.display='block';
+}
+
+function showToast(msg,bg='#e2b84c'){
+  const el=document.getElementById('toast');
+  el.textContent=msg; el.style.borderColor=bg; el.style.color=bg;
+  el.style.display='block';
+  clearTimeout(el._t); el._t=setTimeout(()=>el.style.display='none',3000);
+}
+
+// Init draw
+draw();
+</script>
+</body>
+</html>
